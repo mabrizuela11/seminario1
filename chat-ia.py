@@ -60,17 +60,6 @@ st.markdown("""
         color: #234a84 !important;
     }
 
-    /* Estilo para las Pestañas (Tabs) */
-    .stTabs [data-baseweb="tab-list"] {
-        gap: 24px;
-        border-bottom: 2px solid #e2e8f0;
-        margin-bottom: 20px;
-    }
-    .stTabs [data-baseweb="tab"] {
-        padding-bottom: 12px;
-        padding-top: 12px;
-    }
-
     /* 2. HEADER TIPO VERCEL/STRIPE */
     .saas-header {
         display: flex;
@@ -357,17 +346,17 @@ with st.sidebar:
 
     st.markdown('<div class="side-header">Configuración</div>', unsafe_allow_html=True)
 
-    with st.popover("Ajustes de busqueda", use_container_width=True):
+    with st.popover("⚙️ Ajustes de búsqueda", use_container_width=True):
         num_results = st.slider("Logs de contexto", 5, 50, 15)
         horas = st.slider("Ventana de tiempo (horas)", 1, 24, 1)
 
     st.markdown('<div class="side-header">Acciones</div>', unsafe_allow_html=True)
 
-    if st.button("Borrar Historial", use_container_width=True):
+    if st.button("🗑️ Borrar Historial", use_container_width=True):
         st.session_state.messages = []
         st.rerun()
 
-    if st.button("Contar documentos", use_container_width=True):
+    if st.button("📊 Contar documentos", use_container_width=True):
         try:
             total = collection.count()
             st.success(f"Total en ChromaDB: {total} documentos")
@@ -386,7 +375,9 @@ with st.sidebar:
 # Si no hay conexión, muestra error y detiene la ejecución.
 # =============================================================================
 if "messages" not in st.session_state:
-    st.session_state.messages = []
+    st.session_state.messages = [
+        {"role": "assistant", "content": "Sistema RAG iniciado. Conectado al servidor remoto. ¿Qué anomalía analizamos hoy?"}
+    ]
 
 st.markdown(f"""
     <div class="saas-header">
@@ -394,6 +385,7 @@ st.markdown(f"""
             <div class="brand-logo"><i class="fa-solid fa-wave-square"></i></div>
             <div class="brand-text">
                 <h1>Sistema de Consulta de Logs</h1>
+                <p>Inteligencia de Observabilidad &amp; RAG Pipeline</p>
             </div>
         </div>
         <div class="badge-container">
@@ -429,108 +421,122 @@ else:
     st.stop()
 
 # =============================================================================
-# 7. RENDERIZADO DEL HISTORIAL DE CHAT
-# Itera sobre los mensajes guardados en st.session_state.messages y los
-# renderiza con st.chat_message() para mostrar burbujas estilo chat.
+# 7. CHAT + GRAFANA CON TOGGLE
+# Ofrece dos vistas intercambiables mediante botones toggle:
+#   - Diagnóstico IA: chat con RAG y búsqueda semántica en ChromaDB
+#   - Monitor en Vivo: dashboard de Grafana embebido para métricas
+# El estado show_grafana persiste en st.session_state.
 # =============================================================================
-for message in st.session_state.messages:
-    with st.chat_message(message["role"]):
-        st.markdown(message["content"])
 
-# =============================================================================
-# 8. INPUT DE CHAT Y PROCESAMIENTO DE CONSULTA RAG
-# st.chat_input captura la consulta del usuario (ubicado fuera de tabs por
-# compatibilidad con Streamlit).
-# Flujo:
-#   1. Guarda el mensaje del usuario en sesión y lo muestra
-#   2. Detecta si la consulta menciona palabras clave de error (falla, crash,
-#      500, kill, etc.) para activar búsquedas adicionales
-#   3. Construye el filtro temporal: solo logs de las últimas N horas
-#   4. Ejecuta la query principal de similitud en ChromaDB
-#   5. Si hay mención de error, ejecuta tres queries extra:
-#       - logs con level=ERROR
-#       - eventos de contenedores (excepto sistema-vps)
-#       - eventos de sistema-vps
-#      y combina los resultados sin duplicados
-#   6. Arma un contexto crudo plano como string para el LLM
-#   7. Llama a Ollama (gemma4:31b-cloud) con el prompt enriquecido
-#   8. Muestra la respuesta y un expander con el contexto crudo
-# =============================================================================
-if prompt_usuario := st.chat_input("Escribe tu consulta sobre los logs en mabubuntu.space..."):
-    
-    st.session_state.messages.append({"role": "user", "content": prompt_usuario})
-    with st.chat_message("user"):
-        st.markdown(prompt_usuario)
+if "show_grafana" not in st.session_state:
+    st.session_state.show_grafana = False
 
-    with st.chat_message("assistant"):
-        with st.spinner("La IA esta analizando los registros crudos..."):
-            try:
-                palabras_error = ["error", "kill", "falla", "caida", "cayo", "muerto", "crash", "500", "dio", "sano", "salud", "estado", "activo", "funcionando"]
-                menciona_error = any(p in prompt_usuario.lower() for p in palabras_error)
-                corte = time.time() - (horas * 3600)
+col1, col2 = st.columns([1, 1])
+with col1:
+    if st.button("💬 Diagnostico IA", use_container_width=True,
+                 type="primary" if not st.session_state.show_grafana else "secondary"):
+        st.session_state.show_grafana = False
+        st.rerun()
+with col2:
+    if st.button("📊 Monitor en Vivo (Grafana)", use_container_width=True,
+                 type="primary" if st.session_state.show_grafana else "secondary"):
+        st.session_state.show_grafana = True
+        st.rerun()
 
-                results = collection.query(
-                    query_texts=[prompt_usuario], n_results=num_results,
-                    where={"timestamp": {"$gte": corte}}
-                )
+st.divider()
 
-                if menciona_error:
-                    filtro_error = collection.query(
-                        query_texts=["error kill die caida contenedor problema falla crash"],
-                        n_results=num_results,
-                        where={"$and": [{"level": {"$eq": "ERROR"}}, {"timestamp": {"$gte": corte}}]}
-                    )
-                    filtro_docker = collection.query(
-                        query_texts=["docker container kill stop die evento contenedor"],
-                        n_results=num_results // 2,
-                        where={"$and": [{"container": {"$ne": "sistema-vps"}}, {"timestamp": {"$gte": corte}}]}
-                    )
-                    filtro_eventos = collection.query(
-                        query_texts=["docker container kill stop die evento contenedor"],
-                        n_results=num_results // 2,
-                        where={"$and": [{"container": {"$eq": "sistema-vps"}}, {"timestamp": {"$gte": corte}}]}
-                    )
-                    docs_extra = []
-                    for r in [filtro_error, filtro_docker, filtro_eventos]:
-                        if r['documents'] and r['documents'][0]:
-                            docs_extra.extend(r['documents'][0])
-                    docs_propios = results['documents'][0] if results['documents'] and results['documents'][0] else []
-                    combinados = list(dict.fromkeys(docs_propios + docs_extra))[:num_results * 2]
-                    contexto_crudo = "\n".join(combinados) if combinados else "No hay logs disponibles."
-                else:
-                    if results['documents'] and results['documents'][0]:
-                        contexto_crudo = "\n".join(results['documents'][0])
-                    else:
-                        contexto_crudo = "No hay logs disponibles en la base de datos en este momento."
-                
-                ahora = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                prompt_final = f"Contexto tecnico (logs):\n{contexto_crudo}\n\nMomento actual: {ahora}\n\nPregunta: {prompt_usuario}"
-                
-                response = ollama_client.chat(
-                    model=modelo, 
-                    messages=[{'role': 'user', 'content': prompt_final}]
-                )
-                respuesta_ia = response['message']['content']
-                
-                st.markdown(respuesta_ia)
-                
-                with st.expander("Ver contexto crudo enviado a la IA"):
-                    st.code(contexto_crudo, language="log")
-                
-                st.session_state.messages.append({"role": "assistant", "content": respuesta_ia})
-                
-            except Exception as e:
-                st.error(f"Error en el procesamiento: {e}")
-
-# =============================================================================
-# 9. EXPANDER DE GRAFANA (MONITOREO EN VIVO)
-# Inserta un iframe con el dashboard público de Grafana para visualizar
-# métricas en tiempo real (HTTP status, errores 5xx, etc.).
-# Se muestra al final de la página, fuera de los tabs.
-# =============================================================================
-with st.expander("Monitor en Vivo (Grafana)"):
+if st.session_state.show_grafana:
     st.markdown(
-        f'<iframe src="http://grafana.mabubuntu.space/public-dashboards/7f7764de7d8c4e92a71bb1245b5ac046" '
-        f'width="100%" height="600" frameborder="0" style="border-radius: 8px;"></iframe>',
+        '<iframe src="http://grafana.mabubuntu.space/public-dashboards/7f7764de7d8c4e92a71bb1245b5ac046" '
+        'width="100%" height="800" frameborder="0" style="border-radius: 8px;"></iframe>',
         unsafe_allow_html=True,
     )
+else:
+    for message in st.session_state.messages:
+        with st.chat_message(message["role"]):
+            st.markdown(message["content"])
+
+    # =============================================================================
+    # 8. INPUT DE CHAT Y PROCESAMIENTO DE CONSULTA RAG
+    # st.chat_input captura la consulta del usuario.
+    # Flujo:
+    #   1. Guarda el mensaje del usuario en sesión y lo muestra
+    #   2. Detecta si la consulta menciona palabras clave de error (falla, crash,
+    #      500, kill, etc.) para activar búsquedas adicionales
+    #   3. Construye el filtro temporal: solo logs de las últimas N horas
+    #   4. Ejecuta la query principal de similitud en ChromaDB
+    #   5. Si hay mención de error, ejecuta tres queries extra:
+    #       - logs con level=ERROR
+    #       - eventos de contenedores (excepto sistema-vps)
+    #       - eventos de sistema-vps
+    #      y combina los resultados sin duplicados
+    #   6. Arma un contexto crudo plano como string para el LLM
+    #   7. Llama a Ollama (gemma4:31b-cloud) con el prompt enriquecido
+    #   8. Muestra la respuesta y un expander con el contexto crudo
+    # =============================================================================
+    if prompt_usuario := st.chat_input("Escribe tu consulta sobre los logs en mabubuntu.space..."):
+
+        st.session_state.messages.append({"role": "user", "content": prompt_usuario})
+        with st.chat_message("user"):
+            st.markdown(prompt_usuario)
+
+        with st.chat_message("assistant"):
+            with st.spinner("La IA esta analizando los registros crudos..."):
+                try:
+                    palabras_error = ["error", "kill", "falla", "caida", "cayo", "muerto", "crash", "500", "dio", "sano", "salud", "estado", "activo", "funcionando"]
+                    menciona_error = any(p in prompt_usuario.lower() for p in palabras_error)
+                    corte = time.time() - (horas * 3600)
+
+                    results = collection.query(
+                        query_texts=[prompt_usuario], n_results=num_results,
+                        where={"timestamp": {"$gte": corte}}
+                    )
+
+                    if menciona_error:
+                        filtro_error = collection.query(
+                            query_texts=["error kill die caida contenedor problema falla crash"],
+                            n_results=num_results,
+                            where={"$and": [{"level": {"$eq": "ERROR"}}, {"timestamp": {"$gte": corte}}]}
+                        )
+                        filtro_docker = collection.query(
+                            query_texts=["docker container kill stop die evento contenedor"],
+                            n_results=num_results // 2,
+                            where={"$and": [{"container": {"$ne": "sistema-vps"}}, {"timestamp": {"$gte": corte}}]}
+                        )
+                        filtro_eventos = collection.query(
+                            query_texts=["docker container kill stop die evento contenedor"],
+                            n_results=num_results // 2,
+                            where={"$and": [{"container": {"$eq": "sistema-vps"}}, {"timestamp": {"$gte": corte}}]}
+                        )
+                        docs_extra = []
+                        for r in [filtro_error, filtro_docker, filtro_eventos]:
+                            if r['documents'] and r['documents'][0]:
+                                docs_extra.extend(r['documents'][0])
+                        docs_propios = results['documents'][0] if results['documents'] and results['documents'][0] else []
+                        combinados = list(dict.fromkeys(docs_propios + docs_extra))[:num_results * 2]
+                        contexto_crudo = "\n".join(combinados) if combinados else "No hay logs disponibles."
+                    else:
+                        if results['documents'] and results['documents'][0]:
+                            contexto_crudo = "\n".join(results['documents'][0])
+                        else:
+                            contexto_crudo = "No hay logs disponibles en la base de datos en este momento."
+
+                    ahora = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                    prompt_final = f"Contexto tecnico (logs):\n{contexto_crudo}\n\nMomento actual: {ahora}\n\nPregunta: {prompt_usuario}"
+
+                    response = ollama_client.chat(
+                        model=modelo,
+                        messages=[{'role': 'user', 'content': prompt_final}]
+                    )
+                    respuesta_ia = response['message']['content']
+
+                    st.markdown(respuesta_ia)
+
+                    with st.expander("Ver contexto crudo enviado a la IA"):
+                        st.code(contexto_crudo, language="log")
+
+                except Exception as e:
+                    respuesta_ia = f"Error en el procesamiento: {e}"
+                    st.error(respuesta_ia)
+
+        st.session_state.messages.append({"role": "assistant", "content": respuesta_ia})
