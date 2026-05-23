@@ -1,0 +1,71 @@
+data_dir: "/var/lib/vector"
+
+api:
+  enabled: true
+  address: "127.0.0.1:8686"
+
+sources:
+  logs_docker:
+    type: "docker_logs"
+    include_containers: ["crypto_worker", "alpacladd-factory"]
+
+  eventos_docker:
+    type: "exec"
+    command: ["docker", "events", "--filter", "container=crypto_worker", "--filter", "container=alpacladd-factory", "--format", "json"]
+    mode: "streaming"
+
+transforms:
+  procesador_central:
+    type: "remap"
+    inputs: ["logs_docker", "eventos_docker"]
+    source: |
+      msg = string(.message) ?? ""
+      parsed_event = parse_json(msg) ?? null
+      container_raw = if exists(.container_name) { .container_name } else if parsed_event != null { if exists(parsed_event.Actor.Attributes.name) { parsed_event.Actor.Attributes.name } else { "sistema-vps" } } else { "sistema-vps" }
+      ts = if exists(.timestamp) { .timestamp } else { now() }
+      .timestamp = format_timestamp!(ts, format: "%Y-%m-%d %H:%M:%S", timezone: "America/Argentina/La_Rioja")
+      if contains(downcase(msg), "error") || contains(downcase(msg), "die") || contains(downcase(msg), "kill") || contains(downcase(msg), "exception") || contains(downcase(msg), "failed") || contains(downcase(msg), "timeout") {
+          .level = "ERROR"
+      } else if contains(downcase(msg), "warn") || contains(downcase(msg), "stop") {
+          .level = "WARN"
+      } else {
+          http_match, _ = parse_regex(msg, r'"\w+ [^"]+ HTTP/\d\.\d" (\d{3})')
+          if http_match != null {
+              code = to_int(http_match[1])
+              if code >= 500 {
+                  .level = "ERROR"
+              } else if code >= 400 {
+                  .level = "WARN"
+              } else {
+                  .level = "INFO"
+              }
+          } else if contains(downcase(msg), "start") || contains(downcase(msg), "create") || contains(downcase(msg), "notice") {
+              .level = "INFO"
+          } else {
+              .abort
+          }
+      }
+      .container = container_raw
+      .message, _ = "[" + string(container_raw) + "] " + msg
+      del(.image)
+      del(.container_id)
+
+sinks:
+  enviar_a_python:
+    type: "http"
+    inputs: ["procesador_central"]
+    uri: "http://127.0.0.1:8000/ingest"
+    method: "post"
+    encoding:
+      codec: "json"
+
+  enviar_a_loki:
+    type: "loki"
+    inputs: ["procesador_central"]
+    endpoint: "http://127.0.0.1:3100"
+    encoding:
+      codec: "json"
+    labels:
+      source: "vector_arch"
+      container: "{{ container }}"
+      level: "{{ level }}"

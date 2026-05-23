@@ -1,0 +1,16 @@
+services:
+  chromadb:
+    image: chromadb/chroma:latest
+    container_name: chromadb
+    ports:
+      - "8001:8000" # Mantenemos tu mapeo: 8001 en tu PC -> 8000 en el contenedor
+    environment:
+      - ALLOW_RESET=TRUE # Habilita el borrado total vía API
+      - IS_PERSISTENT=TRUE
+      - PERSIST_DIRECTORY=/data
+    deploy:
+      resources:
+        limits:
+          memory: 1G # Protegemos tus 8GB de RAM
+    volumes:
+      - ./chroma_data:/data
